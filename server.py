@@ -628,6 +628,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(length))
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Access-Control-Allow-Origin", "*")
+        if name.endswith(".json"):
+            # version.json 绝不缓存，否则 App 会一直看到旧版本号、查不到新版
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+            self.send_header("Pragma", "no-cache")
+            self.send_header("Expires", "0")
         if name.endswith(".apk"):
             self.send_header("Content-Disposition", 'attachment; filename="chengyuan-assistant.apk"')
         if partial:
