@@ -406,6 +406,10 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     # ---------- 工具 ----------
+    def address_string(self):
+        # 直接返回 IP，禁用默认反向 DNS 解析（无 PTR 时每请求拖数秒）
+        return self.client_address[0]
+
     def log_message(self, fmt, *args):
         print("%s %s" % (self.address_string(), fmt % args), flush=True)
 
