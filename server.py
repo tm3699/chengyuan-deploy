@@ -10,6 +10,7 @@
   POST   /api/admin/reject                审核拒绝，JSON: {"id": 1}（也支持 /api/admin/reject/1）
   DELETE /api/admin/posts/<id>            删除公告（也支持 POST /api/admin/delete {"id": 1}）
   POST   /api/ocr                         课表截图 OCR，JSON: {"image": "<base64>"}，返回识别出的课程列表
+  GET    /api/weather?lat=&lon=           天气代理（服务器请求 Open-Meteo，缓存 30 分钟）
   GET    /version.json                    更新信息（/opt/chengyuan/www/version.json）
   GET    /chengyuan-assistant.apk         更新包（/opt/chengyuan/www/chengyuan-assistant.apk）
 
@@ -26,8 +27,10 @@ import sqlite3
 import subprocess
 import threading
 import time
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 HOME = os.environ.get("CHENGYUAN_HOME", "/opt/chengyuan")
 PORT = int(os.environ.get("PORT", "80"))
@@ -47,6 +50,12 @@ OCR_RATE_DAY_MAX = 30
 _lock = threading.Lock()
 _hits = {}  # ip -> [timestamps]
 _ocr_hits = {}
+_weather_hits = {}
+WEATHER_CACHE_TTL = 1800   # 天气缓存 30 分钟
+WEATHER_RATE_MAX = 120     # 每 IP 10 分钟最多 120 次（校园网多人共用出口 IP，放宽）
+WEATHER_RATE_DAY_MAX = 2000
+_weather_cache = {}        # (lat1, lon1) -> (fetched_at, payload)
+_weather_fetch_lock = threading.Lock()
 
 
 def db():
@@ -401,6 +410,49 @@ def parse_courses_grid(image_bytes, tsv_text):
     return courses[:60]
 
 
+# ---------- 天气代理 ----------
+def fetch_weather_upstream(lat, lon):
+    """请求 Open-Meteo，返回解析后的 dict；失败抛异常。"""
+    url = ("https://api.open-meteo.com/v1/forecast?latitude=%s&longitude=%s"
+           "&current=temperature_2m,weather_code,precipitation"
+           "&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max"
+           "&timezone=Asia%%2FShanghai&forecast_days=1" % (lat, lon))
+    req = urllib.request.Request(url, headers={"User-Agent": "chengyuan-assistant/1.0"})
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    if not isinstance(data, dict) or "current" not in data or "daily" not in data:
+        raise ValueError("upstream weather payload invalid")
+    return data
+
+
+def get_weather(lat, lon, fetcher=None):
+    """带 30 分钟缓存取天气。返回 (payload, cached)；上游失败有旧缓存返回旧的，
+    没有缓存抛异常。fetcher 可注入便于测试。"""
+    fetcher = fetcher or fetch_weather_upstream
+    key = (round(lat, 1), round(lon, 1))
+    now = time.time()
+    with _lock:
+        hit = _weather_cache.get(key)
+    if hit and now - hit[0] < WEATHER_CACHE_TTL:
+        return hit[1], True
+    with _weather_fetch_lock:
+        # 等锁期间可能已被别的请求刷新
+        now = time.time()
+        with _lock:
+            hit = _weather_cache.get(key)
+        if hit and now - hit[0] < WEATHER_CACHE_TTL:
+            return hit[1], True
+        try:
+            data = fetcher(key[0], key[1])
+        except Exception:
+            if hit:
+                return hit[1], True
+            raise
+        with _lock:
+            _weather_cache[key] = (time.time(), data)
+        return data, False
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "Chengyuan/1.0"
     protocol_version = "HTTP/1.1"
@@ -455,6 +507,8 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/health":
             return self.send_json(200, {"ok": True, "time": int(time.time()), "ocr": bool(shutil.which("tesseract"))})
+        if path == "/api/weather":
+            return self.weather()
         if path == "/api/posts":
             conn = db()
             rows = conn.execute(
@@ -500,6 +554,25 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_json(404, {"error": "not found"})
 
     # ---------- 业务 ----------
+    def weather(self):
+        qs = parse_qs(urlparse(self.path).query)
+        try:
+            lat = float((qs.get("lat") or [""])[0])
+            lon = float((qs.get("lon") or [""])[0])
+        except ValueError:
+            return self.send_json(400, {"error": "经纬度不对"})
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            return self.send_json(400, {"error": "经纬度不对"})
+        if rate_limited(self.client_ip(), _weather_hits, WEATHER_RATE_MAX, WEATHER_RATE_DAY_MAX):
+            return self.send_json(429, {"error": "天气查得太频繁了，歇一会儿再试"})
+        try:
+            data, cached = get_weather(lat, lon)
+        except Exception:
+            return self.send_json(502, {"error": "天气暂时拿不到，稍后再试"})
+        out = dict(data)
+        out["_cached"] = cached
+        return self.send_json(200, out)
+
     def create_post(self):
         data = self.read_json()
         if not isinstance(data, dict):
