@@ -31,7 +31,7 @@ CHUNK_TMP="$(mktemp)"
 i=0
 while [ "$i" -lt 100 ]; do
   printf -v NN "%02d" "$i"
-  if curl -fsSL "$BASE/update/apk.b64.$NN?t=$TS" -o "$CHUNK_TMP"; then
+  if curl -fsSL "$BASE/update/apk.b64.$NN.txt?t=$TS" -o "$CHUNK_TMP"; then
     cat "$CHUNK_TMP" >> "$B64_TMP"
     i=$((i + 1))
   else
