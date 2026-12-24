@@ -95,9 +95,9 @@ if command -v ufw >/dev/null 2>&1; then
   ufw allow 80/tcp >/dev/null 2>&1 || true
 fi
 
-# 6.5) 每天自动同步最新部署文件（新版 App 发布后服务器自己更新，不用手动重装）
+# 6.5) 每小时自动同步最新部署文件（新版 App 发布后服务器自己更新，不用手动重装）
 cat > /etc/cron.d/chengyuan-update <<'CRON'
-17 4 * * * root curl -fsSL https://cdn.jsdelivr.net/gh/tm3699/chengyuan-deploy@main/install.sh | bash >> /opt/chengyuan/update.log 2>&1
+17 * * * * root curl -fsSL https://cdn.jsdelivr.net/gh/tm3699/chengyuan-deploy@main/install.sh | bash >> /opt/chengyuan/update.log 2>&1
 CRON
 chmod 644 /etc/cron.d/chengyuan-update
 
